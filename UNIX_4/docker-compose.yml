@@ -1,0 +1,34 @@
+services:
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 10
+
+  api:
+    image: python:3.12-slim
+    working_dir: /app
+    volumes:
+      - ./main.py:/app/main.py:ro
+    command: >
+      sh -c "pip install --no-cache-dir fastapi uvicorn redis
+      && exec uvicorn main:app --host 0.0.0.0 --port 8000"
+    ports:
+      - "8000:8000"
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  worker:
+    image: python:3.12-slim
+    working_dir: /app
+    volumes:
+      - ./main.py:/app/main.py:ro
+    command: >
+      sh -c "pip install --no-cache-dir fastapi redis
+      && exec python main.py worker"
+    depends_on:
+      redis:
+        condition: service_healthy
