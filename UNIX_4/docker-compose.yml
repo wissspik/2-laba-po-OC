@@ -22,6 +22,8 @@ services:
         condition: service_healthy
 
   worker:
+    stop_signal: SIGTERM
+    stop_grace_period: 15s
     image: python:3.12-slim
     working_dir: /app
     volumes:
