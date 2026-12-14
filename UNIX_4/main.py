@@ -1,7 +1,7 @@
 import json
 import math
 import socket
-import sys
+import signal
 import time
 from uuid import uuid4
 
@@ -15,8 +15,8 @@ r = redis.Redis(
     host="redis",
     port=6379,
     decode_responses=True,
-    # Ожидание задачи в BRPOP без таймаута чтения сокета.
-    socket_timeout=None,
+    # Таймаут сокета больше таймаута BRPOP (1 секунда).
+    socket_timeout=5,
     socket_connect_timeout=5
 )
 
@@ -64,37 +64,61 @@ def get_task(task_id: str):
 def worker():
     worker_id = socket.gethostname()
 
-    while True:
-        _, message = r.brpop(QUEUE, timeout=0)
+    stop_requested = False
 
-        task = json.loads(message)
-        key = f"task:{task['id']}"
+    def request_shutdown(signum, frame):
+        nonlocal stop_requested
+        # В обработчике только устанавливаем флаг: никаких операций ввода-вывода.
+        stop_requested = True
 
-        task.update(
-            status="processing",
-            worker=worker_id
-        )
+    previous_handlers = {
+        sig: signal.signal(sig, request_shutdown)
+        for sig in (signal.SIGTERM, signal.SIGINT)
+    }
 
-        r.set(key, json.dumps(task))
+    try:
+        while not stop_requested:
+            item = r.brpop(QUEUE, timeout=1)
+            if item is None:
+                continue
 
-        print(
-            f"[{worker_id}] Processing {task['id']}",
-            flush=True
-        )
+            # Уже извлечённую задачу завершаем даже после сигнала остановки.
+            _, message = item
 
-        time.sleep(2)
+            task = json.loads(message)
+            key = f"task:{task['id']}"
 
-        task.update(
-            status="done",
-            result=str(math.factorial(task["n"]))
-        )
+            task.update(
+                status="processing",
+                worker=worker_id
+            )
 
-        r.set(key, json.dumps(task))
+            r.set(key, json.dumps(task))
 
-        print(
-            f"[{worker_id}] Completed {task['id']}",
-            flush=True
-        )
+            print(
+                f"[{worker_id}] Processing {task['id']}",
+                flush=True
+            )
+
+            time.sleep(2)
+
+            task.update(
+                status="done",
+                result=str(math.factorial(task["n"]))
+            )
+
+            r.set(key, json.dumps(task))
+
+            print(
+                f"[{worker_id}] Completed {task['id']}",
+                flush=True
+            )
+
+    finally:
+        r.close()
+        for sig, handler in previous_handlers.items():
+            signal.signal(sig, handler)
+        print(f"[{worker_id}] Worker stopped", flush=True)
 
 
 if __name__ == "__main__":
